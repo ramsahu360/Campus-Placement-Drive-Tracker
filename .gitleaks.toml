@@ -1,0 +1,8 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "RFC 6455 sample Sec-WebSocket-Key used in Phase 2 curl verification"
+regexes = [
+  '''dGhlIHNhbXBsZSBub25jZQ==''',
+]
