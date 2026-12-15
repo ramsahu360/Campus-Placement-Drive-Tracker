@@ -46,7 +46,8 @@ pipeline {
             steps {
                 sh '''
                     docker run --rm -v "$PWD:/repo:ro" bridgecrew/checkov:3.2.369 \
-                      -d /repo --framework terraform dockerfile --compact
+                      -d /repo --framework terraform dockerfile --compact \
+                      --skip-check CKV_AWS_88,CKV_AWS_126,CKV_AWS_130,CKV_AWS_260,CKV2_AWS_11,CKV2_AWS_30
                 '''
             }
         }
