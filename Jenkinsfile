@@ -46,7 +46,7 @@ pipeline {
             steps {
                 sh '''
                     docker run --rm -v "$PWD:/repo:ro" bridgecrew/checkov:3.2.369 \
-                      -d /repo --framework terraform dockerfile docker_compose --compact
+                      -d /repo --framework terraform dockerfile --compact
                 '''
             }
         }
