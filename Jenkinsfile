@@ -69,19 +69,35 @@ pipeline {
             }
         }
 
-        stage('5. Deploy to AWS Free-Tier EC2 (Manual Approval)') {
-            when { branch 'main' }
+        stage('5. Deploy to Kubernetes (k3s + Helm)') {
             steps {
-                input message: 'Deploy verified build to AWS Free-Tier EC2?'
                 sshagent(credentials: ['campus-ec2-ssh-key']) {
                     sh '''
-                        ssh -o StrictHostKeyChecking=accept-new "ubuntu@${EC2_HOST}" '
+                        set -euo pipefail
+                        docker save \
+                          "campus-placement-api:${IMAGE_TAG}" \
+                          "campus-placement-migrator:${IMAGE_TAG}" \
+                          "campus-placement-worker:${IMAGE_TAG}" \
+                          "campus-placement-web:${IMAGE_TAG}" \
+                          | gzip \
+                          | ssh -o StrictHostKeyChecking=accept-new "ubuntu@${EC2_HOST}" 'gunzip | sudo k3s ctr images import -'
+
+                        ssh -o StrictHostKeyChecking=accept-new "ubuntu@${EC2_HOST}" "
                           set -euo pipefail
-                          cd /opt/campus-placement
+                          cd ~/campus-placement
                           git pull --ff-only origin main
-                          docker compose --profile full up -d --build
-                          curl -fsS http://127.0.0.1/readyz
-                        '
+                          helm upgrade --install campus-placement infra/helm/campus-placement \
+                            -n campus-placement \
+                            --set existingSecret=campus-placement-secrets \
+                            --set config.corsOrigin=http://${EC2_HOST} \
+                            --set api.image.tag=${IMAGE_TAG} \
+                            --set worker.image.tag=${IMAGE_TAG} \
+                            --set web.image.tag=${IMAGE_TAG} \
+                            --set migrationJob.image.tag=${IMAGE_TAG} \
+                            --wait --timeout 5m
+                          kubectl -n campus-placement get pods
+                          curl -fsS --retry 5 --retry-delay 2 http://127.0.0.1/readyz
+                        "
                     '''
                 }
             }
