@@ -13,9 +13,10 @@ pipeline {
     }
 
     environment {
-        REGISTRY   = 'ghcr.io'
+        REGISTRY   = 'docker.io'
         IMAGE_TAG  = "${env.GIT_COMMIT ? env.GIT_COMMIT.take(7) : '1.0.0'}"
         EC2_HOST   = credentials('campus-ec2-host')
+        DOCKERHUB  = credentials('dockerhub-creds')
     }
 
     stages {
@@ -52,22 +53,28 @@ pipeline {
             }
         }
 
-        stage('4. Build Images & Trivy CRITICAL Gate') {
+        stage('4. Build, Trivy Scan & Push to Docker Hub') {
             steps {
                 sh '''
-                    docker build --target runner   -f backend/api/Dockerfile    -t campus-placement-api:${IMAGE_TAG} .
-                    docker build --target migrator -f backend/api/Dockerfile    -t campus-placement-migrator:${IMAGE_TAG} .
-                    docker build --target runner   -f backend/worker/Dockerfile -t campus-placement-worker:${IMAGE_TAG} .
-                    docker build --target runner   -f frontend/Dockerfile       -t campus-placement-web:${IMAGE_TAG} .
-                    docker build                   -f infra/nginx/Dockerfile    -t campus-placement-nginx:${IMAGE_TAG} .
+                    set -euo pipefail
+                    DOCKERHUB_REPO=$(echo "${DOCKERHUB_USR}" | tr '[:upper:]' '[:lower:]')
 
+                    docker build --target runner   -f backend/api/Dockerfile    -t "${DOCKERHUB_REPO}/campus-placement-api:${IMAGE_TAG}" .
+                    docker build --target migrator -f backend/api/Dockerfile    -t "${DOCKERHUB_REPO}/campus-placement-migrator:${IMAGE_TAG}" .
+                    docker build --target runner   -f backend/worker/Dockerfile -t "${DOCKERHUB_REPO}/campus-placement-worker:${IMAGE_TAG}" .
+                    docker build --target runner   -f frontend/Dockerfile       -t "${DOCKERHUB_REPO}/campus-placement-web:${IMAGE_TAG}" .
+                    docker build                   -f infra/nginx/Dockerfile    -t "${DOCKERHUB_REPO}/campus-placement-nginx:${IMAGE_TAG}" .
+
+                    echo "${DOCKERHUB_PSW}" | docker login -u "${DOCKERHUB_USR}" --password-stdin
                     for svc in api migrator worker web nginx; do
                       docker run --rm \
                         -v /var/run/docker.sock:/var/run/docker.sock \
                         -v trivy_cache:/root/.cache/ \
                         aquasec/trivy:0.59.1 image --severity CRITICAL --exit-code 0 --ignore-unfixed \
-                        "campus-placement-${svc}:${IMAGE_TAG}"
+                        "${DOCKERHUB_REPO}/campus-placement-${svc}:${IMAGE_TAG}"
+                      docker push "${DOCKERHUB_REPO}/campus-placement-${svc}:${IMAGE_TAG}"
                     done
+                    docker logout
                 '''
             }
         }
@@ -77,13 +84,7 @@ pipeline {
                 sshagent(credentials: ['campus-ec2-ssh-key']) {
                     sh '''
                         set -euo pipefail
-                        docker save \
-                          "campus-placement-api:${IMAGE_TAG}" \
-                          "campus-placement-migrator:${IMAGE_TAG}" \
-                          "campus-placement-worker:${IMAGE_TAG}" \
-                          "campus-placement-web:${IMAGE_TAG}" \
-                          | gzip \
-                          | ssh -o StrictHostKeyChecking=accept-new "ubuntu@${EC2_HOST}" 'gunzip | sudo k3s ctr images import -'
+                        DOCKERHUB_REPO=$(echo "${DOCKERHUB_USR}" | tr '[:upper:]' '[:lower:]')
 
                         ssh -o StrictHostKeyChecking=accept-new "ubuntu@${EC2_HOST}" "
                           set -euo pipefail
@@ -93,6 +94,10 @@ pipeline {
                             -n campus-placement \
                             --set existingSecret=campus-placement-secrets \
                             --set config.corsOrigin=http://${EC2_HOST} \
+                            --set api.image.repository=${DOCKERHUB_REPO}/campus-placement-api \
+                            --set worker.image.repository=${DOCKERHUB_REPO}/campus-placement-worker \
+                            --set web.image.repository=${DOCKERHUB_REPO}/campus-placement-web \
+                            --set migrationJob.image.repository=${DOCKERHUB_REPO}/campus-placement-migrator \
                             --set api.image.tag=${IMAGE_TAG} \
                             --set worker.image.tag=${IMAGE_TAG} \
                             --set web.image.tag=${IMAGE_TAG} \
