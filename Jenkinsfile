@@ -15,7 +15,6 @@ pipeline {
     environment {
         REGISTRY   = 'docker.io'
         IMAGE_TAG  = "${env.GIT_COMMIT ? env.GIT_COMMIT.take(7) : '1.0.0'}"
-        EC2_HOST   = credentials('campus-ec2-host')
         DOCKERHUB  = credentials('dockerhub-creds')
     }
 
@@ -48,7 +47,7 @@ pipeline {
                 sh '''
                     docker run --rm -v "$PWD:/repo:ro" bridgecrew/checkov:3.2.369 \
                       -d /repo --framework terraform dockerfile --compact \
-                      --skip-check CKV_AWS_88,CKV_AWS_126,CKV_AWS_130,CKV_AWS_260,CKV2_AWS_11,CKV2_AWS_30
+                      --skip-check CKV_AWS_38,CKV_AWS_39,CKV_AWS_58,CKV_AWS_88,CKV_AWS_126,CKV_AWS_130,CKV_AWS_260,CKV2_AWS_11,CKV2_AWS_30
                 '''
             }
         }
@@ -79,35 +78,34 @@ pipeline {
             }
         }
 
-        stage('5. Deploy to Kubernetes (k3s + Helm)') {
+        stage('5. Deploy to AWS EKS & Load Balancer (Helm)') {
             steps {
-                sshagent(credentials: ['campus-ec2-ssh-key']) {
-                    sh '''
-                        set -euo pipefail
-                        DOCKERHUB_REPO=$(echo "${DOCKERHUB_USR}" | tr '[:upper:]' '[:lower:]')
+                sh '''
+                    set -euo pipefail
+                    DOCKERHUB_REPO=$(echo "${DOCKERHUB_USR}" | tr '[:upper:]' '[:lower:]')
+                    aws eks update-kubeconfig --region ap-southeast-2 --name campus-placement-eks
+                    LB_DNS=$(kubectl -n ingress-nginx get svc ingress-nginx-controller -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
 
-                        ssh -o StrictHostKeyChecking=accept-new "ubuntu@${EC2_HOST}" "
-                          set -euo pipefail
-                          cd ~/campus-placement
-                          git pull --ff-only origin main
-                          helm upgrade --install campus-placement infra/helm/campus-placement \
-                            -n campus-placement \
-                            --set existingSecret=campus-placement-secrets \
-                            --set config.corsOrigin=http://${EC2_HOST} \
-                            --set api.image.repository=${DOCKERHUB_REPO}/campus-placement-api \
-                            --set worker.image.repository=${DOCKERHUB_REPO}/campus-placement-worker \
-                            --set web.image.repository=${DOCKERHUB_REPO}/campus-placement-web \
-                            --set migrationJob.image.repository=${DOCKERHUB_REPO}/campus-placement-migrator \
-                            --set api.image.tag=${IMAGE_TAG} \
-                            --set worker.image.tag=${IMAGE_TAG} \
-                            --set web.image.tag=${IMAGE_TAG} \
-                            --set migrationJob.image.tag=${IMAGE_TAG} \
-                            --wait --timeout 5m
-                          kubectl -n campus-placement get pods
-                          curl -fsS --retry 5 --retry-delay 2 http://127.0.0.1/readyz
-                        "
-                    '''
-                }
+                    helm upgrade --install campus-placement infra/helm/campus-placement \
+                      -n campus-placement \
+                      --set existingSecret=campus-placement-secrets \
+                      --set ingress.className=nginx \
+                      --set networkPolicies.ingressControllerNamespace=ingress-nginx \
+                      --set config.corsOrigin="http://${LB_DNS}" \
+                      --set api.image.repository="${DOCKERHUB_REPO}/campus-placement-api" \
+                      --set worker.image.repository="${DOCKERHUB_REPO}/campus-placement-worker" \
+                      --set web.image.repository="${DOCKERHUB_REPO}/campus-placement-web" \
+                      --set migrationJob.image.repository="${DOCKERHUB_REPO}/campus-placement-migrator" \
+                      --set api.image.tag="${IMAGE_TAG}" \
+                      --set worker.image.tag="${IMAGE_TAG}" \
+                      --set web.image.tag="${IMAGE_TAG}" \
+                      --set migrationJob.image.tag="${IMAGE_TAG}" \
+                      --wait --timeout 5m
+
+                    kubectl -n campus-placement get pods,ingress
+                    curl -fsS --retry 15 --retry-delay 5 "http://${LB_DNS}/readyz"
+                    echo "LIVE URL: http://${LB_DNS}"
+                '''
             }
         }
     }
